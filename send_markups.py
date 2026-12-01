@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from notion_client import Client
+from pagina import pagina_de
 
 load_dotenv()
 BASE = os.path.expanduser("~/Documents/kobo-backup/2026-11-30/")
@@ -55,6 +56,7 @@ def main():
     notion = Client(auth=os.environ["NOTION_TOKEN"])
     notes = json.load(open(BASE + "markup_notes.json"))
     toc = load_toc()
+    epub = glob.glob(BASE + "books/*.epub")[0]
     db = sqlite3.connect(args.db)
     rows = db.execute(
         "select BookmarkID, ContentID, StartContainerPath, ChapterProgress, DateCreated "
@@ -66,13 +68,19 @@ def main():
         if data is None:
             print(f"[SALTA] {bid[:8]}: no esta en markup_notes.json")
             continue
+        fname = re.search(r"([^/]+\.xhtml)", path).group(1)
+        punto = re.search(r"point\((.*?)\)", path)
+        pagina = pagina_de(epub, fname, punto.group(1)) if punto else None
         existe = notion.data_sources.query(
             data_source_id=DS_ID,
             filter={"property": "ID Kobo", "rich_text": {"equals": bid}}).get("results")
         if existe:
-            print(f"[YA ESTA] {bid[:8]}")
+            if pagina and not args.dry_run:
+                notion.pages.update(page_id=existe[0]["id"], properties={"Página": rt(pagina)})
+                print(f"[YA ESTA] {bid[:8]} | pagina rellenada: {pagina}")
+            else:
+                print(f"[YA ESTA] {bid[:8]} | pagina: {pagina}")
             continue
-        fname = re.search(r"([^/]+\.xhtml)", path).group(1)
         capitulo = toc.get(fname, "")
         m = re.search(r"_c(\d{3})_", fname)
         cap_num = int(m.group(1)) if m else None
@@ -83,7 +91,7 @@ def main():
         if not os.path.exists(png):
             print(f"[SALTA] {bid[:8]}: falta {png}")
             continue
-        print(f"[NUEVA] {bid[:8]} | {data['subrayado'][:35]} | cap: {cap_num} {capitulo} | {prog*100:.1f}% | {fecha}")
+        print(f"[NUEVA] {bid[:8]} | {data['subrayado'][:35]} | cap: {cap_num} {capitulo} | pag: {pagina} | {prog*100:.1f}% | {fecha}")
         if args.dry_run:
             continue
         file_id, name = upload_png(notion, png)
@@ -94,6 +102,7 @@ def main():
             "Tu nota": rt(data["nota"]),
             "ID Kobo": rt(bid),
             "Capítulo": rt(capitulo),
+            "Página": rt(pagina or ""),
             "% del libro": {"number": prog},
             "Fecha": {"date": {"start": fecha}},
             "Imagen": {"files": [{"type": "file_upload", "name": name,
